@@ -161,11 +161,7 @@ const REASONING_EFFORT_ENUMS = {
   'nvidia/nemotron-3-ultra-550b-a55b': ['low'],
   'minimaxai/minimax-m3': ['adaptive'],
   'moonshotai/kimi-k3': ['low', 'high', 'max'],
-  // Assumed to match kimi-k3 (the alias in server.js points at k3.1-pro).
-  'moonshotai/kimi-k3.1-pro': ['low', 'high', 'max'],
-  'meta/muse-glimmer-30b': ['none', 'minimal', 'low', 'medium', 'high', 'max'],
-  // Per Z.ai's model card; other values fall back to "max" on the model side.
-  'z-ai/glm-5.3-flash': ['low', 'high', 'max']
+  'meta/muse-glimmer-30b': ['none', 'minimal', 'low', 'medium', 'high', 'max']
 };
 
 function validReasoningEffort(model, effort) {
@@ -185,9 +181,6 @@ function resolveEffectiveThinking(enableThinking, clientReasoningEffort) {
   if (clientReasoningEffort === 'on') return true;
   return enableThinking;
 }
-
-// Reasoning level always sent to Kimi models (see the kimi cases below).
-const KIMI_FORCED_EFFORT = 'low';
 
 // Nemotron 3.5 Lightning has no boolean flag — only a top-level integer
 // reasoning_budget (max reasoning tokens, -1 to 32768, default 16384). This
@@ -270,23 +263,8 @@ function getReasoningPayload(model, enableThinking, clientReasoningEffort, hasTo
       return { chat_template_kwargs: { thinking_mode: thinkingMode } };
     }
 
-    // The server.js alias 'kimi' points at k3.1-pro, so both IDs are handled.
-    case 'moonshotai/kimi-k3':
-    case 'moonshotai/kimi-k3.1-pro': {
-      // Always "low", no matter what the client sends (reasoning_effort,
-      // "on"/"off") or what ENABLE_THINKING_MODE is set to. NVIDIA's API
-      // reference for kimi-k3.1-pro says the endpoint default is already
-      // "low" and the valid values are low / high / max; the value is still
-      // sent explicitly so it can't drift if that default changes. Change
-      // KIMI_FORCED_EFFORT to use another level.
-      return { reasoning_effort: KIMI_FORCED_EFFORT };
-    }
-
-    // GLM 5.3 Flash: thinking can't be fully disabled, but reasoning_effort
-    // accepts low / high / max (Z.ai's model card), and the model defaults to
-    // "max" when the field is omitted — so always sending a value is a big
-    // latency win. Client "off" (or ENABLE_THINKING_MODE unset) maps to "low".
-    case 'z-ai/glm-5.3-flash': {
+    case 'moonshotai/kimi-k3': {
+      // No off-switch — omitting the field falls back to Kimi's own 'max'.
       if (effort) return { reasoning_effort: effort };
       return { reasoning_effort: enableThinking ? 'high' : 'low' };
     }
@@ -296,110 +274,8 @@ function getReasoningPayload(model, enableThinking, clientReasoningEffort, hasTo
   }
 }
 
-// ─── Native request shapes ───────────────────────────────────────────────
-// Per-model profiles built from NVIDIA's own API reference pages. Each profile
-// lists the request fields the hosted endpoint documents, so nothing it
-// doesn't expect is sent, and (for GLM) the documented numeric limits, so a
-// frontend slider value outside them is clamped instead of getting a 422
-// validation error (which would silently drop the request onto a fallback
-// model).
-//
-// Fields this proxy needs beyond the documented schema are kept on purpose:
-//   reasoning_effort  - the only way to lower reasoning
-//   stream_options    - lets the proxy log token usage for streams
-//   tools/tool_choice - GLM only, so function calling keeps working
-//
-// Per model, set <LABEL>_STRICT_PARAMS=false to send everything unchanged, or
-// <LABEL>_EXTRA_FIELDS=a,b to also forward those fields (LABEL = KIMI or GLM).
-const NATIVE_PROFILES = new Map([
-  // https://build.nvidia.com/moonshotai/kimi-k3_1-pro/apireference
-  ['moonshotai/kimi-k3.1-pro', {
-    label: 'KIMI',
-    fields: ['messages', 'model', 'tools', 'max_tokens', 'seed', 'stream', 'stream_options', 'reasoning_effort'],
-    flattenSystemAssistant: true, // system/assistant content must be a string
-    clamp: {}
-  }],
-  // https://build.nvidia.com/z-ai/glm-5-3-flash/apireference
-  ['z-ai/glm-5.3-flash', {
-    label: 'GLM',
-    // Off unless GLM_NATIVE_PARAMS=true. It drops sampling fields such as
-    // top_k and repetition_penalty and clamps temperature/top_p to NVIDIA's
-    // documented ranges, which can make GLM repeat itself if your preset relies
-    // on them, so GLM requests are passed through unchanged by default.
-    optIn: true,
-    fields: [
-      'model', 'messages', 'max_tokens', 'stream', 'temperature', 'top_p', 'stop',
-      'frequency_penalty', 'presence_penalty', 'seed',
-      'stream_options', 'reasoning_effort', 'tools', 'tool_choice'
-    ],
-    flattenSystemAssistant: false,
-    clamp: {
-      temperature: [0, 1],
-      top_p: [0, 1],
-      frequency_penalty: [-2, 2],
-      presence_penalty: [-2, 2]
-    }
-  }]
-]);
-
-function envFieldList(name) {
-  return (process.env[name] || '').split(',').map(s => s.trim()).filter(Boolean);
-}
-
-// System and assistant messages must have string content on the Kimi endpoint
-// (the content-parts list is only supported for user messages).
-function flattenTextContent(message) {
-  if (!message || !Array.isArray(message.content)) return message;
-  if (message.role !== 'system' && message.role !== 'assistant') return message;
-  const text = message.content
-    .map(part => (typeof part === 'string' ? part : (part && typeof part.text === 'string' ? part.text : '')))
-    .filter(Boolean)
-    .join('\n');
-  return { ...message, content: text };
-}
-
-// Returns { request, dropped, clamped }:
-//   dropped - field names removed because the endpoint doesn't document them
-//   clamped - "field old->new" notes for values moved into the allowed range
-// Models without a profile are returned unchanged.
-function shapeRequestForModel(model, request) {
-  const profile = NATIVE_PROFILES.get(model);
-  if (
-    !profile ||
-    process.env[`${profile.label}_STRICT_PARAMS`] === 'false' ||
-    (profile.optIn && process.env[`${profile.label}_NATIVE_PARAMS`] !== 'true')
-  ) {
-    return { request, dropped: [], clamped: [] };
-  }
-
-  const allowed = new Set([...profile.fields, ...envFieldList(`${profile.label}_EXTRA_FIELDS`)]);
-  const shaped = {};
-  const dropped = [];
-  const clamped = [];
-
-  for (const [key, value] of Object.entries(request)) {
-    if (value === undefined) continue;
-    if (!allowed.has(key)) { dropped.push(key); continue; }
-
-    const range = profile.clamp[key];
-    if (range && typeof value === 'number' && Number.isFinite(value)) {
-      const limited = Math.min(range[1], Math.max(range[0], value));
-      if (limited !== value) clamped.push(`${key} ${value}->${limited}`);
-      shaped[key] = limited;
-    } else {
-      shaped[key] = value;
-    }
-  }
-
-  if (profile.flattenSystemAssistant && Array.isArray(shaped.messages)) {
-    shaped.messages = shaped.messages.map(flattenTextContent);
-  }
-  return { request: shaped, dropped, clamped };
-}
-
 module.exports = {
   SHOW_REASONING,
-  shapeRequestForModel,
   getReasoningPayload,
   resolveEffectiveThinking,
   StreamNormalizer,
