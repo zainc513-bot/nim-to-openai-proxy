@@ -110,7 +110,7 @@ const FALLBACK_MODELS = [
 
 // ─── Middleware ─────────────────────────────────────────────────────────
 
-app.use(cors());
+app.use(cors({ maxAge: 86400 })); // browsers skip the repeat OPTIONS round trip
 app.use(express.json({ limit: '50mb' }));
 
 // Malformed JSON body -> clean OpenAI-style error instead of Express's default HTML error page.
@@ -276,7 +276,28 @@ function setCooldown(model, ms) {
   modelCooldowns.set(model, Date.now() + ms);
 }
 
-async function callWithFallback(baseRequest, models, enableThinking, clientReasoningEffort, hasTools) {
+// Resolves once the stream has sent data, leaving that data queued. Rejects if
+// it errors, ends empty or is aborted first. Call .resume() after listening.
+function waitForFirstChunk(stream, signal) {
+  return new Promise((resolve, reject) => {
+    const done = (err) => {
+      stream.off('data', onData).off('end', onEnd).off('error', done);
+      signal.removeEventListener('abort', onAbort);
+      if (!err) return resolve();
+      stream.on('error', () => {});
+      stream.destroy();
+      reject(err);
+    };
+    const onData = (chunk) => { stream.pause(); stream.unshift(chunk); done(); };
+    const onEnd = () => done(new Error('Stream ended without data'));
+    const onAbort = () => done(new Error('No data before the first-response timeout'));
+    stream.on('data', onData).on('end', onEnd).on('error', done);
+    signal.addEventListener('abort', onAbort);
+    if (signal.aborted) onAbort();
+  });
+}
+
+async function callWithFallback(baseRequest, models, enableThinking, clientReasoningEffort, hasTools, clientSignal) {
   let lastError = null;
   const timeoutMs = resolveEffectiveThinking(enableThinking, clientReasoningEffort)
     ? REASONING_REQUEST_TIMEOUT_MS
@@ -305,7 +326,12 @@ async function callWithFallback(baseRequest, models, enableThinking, clientReaso
       console.log(`[DEBUG] Attempting ${model} with reasoning payload:`, JSON.stringify(reasoningPayload), `(timeout: ${timeoutMs}ms)`);
     }
 
+    // Client already left: don't spend rate limit on more attempts.
+    if (clientSignal.aborted) break;
+
     const controller = new AbortController();
+    const onClientGone = () => controller.abort();
+    clientSignal.addEventListener('abort', onClientGone);
     const thinking = resolveEffectiveThinking(enableThinking, clientReasoningEffort);
     const timer = baseRequest.stream
       ? setTimeout(() => controller.abort(), FIRST_RESPONSE_TIMEOUT_MS * (thinking ? 3 : 1))
@@ -317,9 +343,15 @@ async function callWithFallback(baseRequest, models, enableThinking, clientReaso
         responseType: baseRequest.stream ? 'stream' : 'json',
         timeout: timeoutMs,
         signal: controller.signal
-      }).finally(() => clearTimeout(timer));
+      });
+      // Headers alone don't prove the model is generating.
+      if (baseRequest.stream) await waitForFirstChunk(res.data, controller.signal);
+      clearTimeout(timer);
       return { response: res, model };
     } catch (err) {
+      clearTimeout(timer);
+      clientSignal.removeEventListener('abort', onClientGone);
+      if (clientSignal.aborted) throw err; // not the model's fault: no cooldown
       lastError = err;
       const status = err.response?.status;
 
@@ -480,13 +512,24 @@ app.post('/v1/chat/completions', async (req, res) => {
       stream: stream || false
     };
 
+    const startedAt = Date.now();
+    const clientGone = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) clientGone.abort(); });
+
     const { response, model: usedModel } = await callWithFallback(
       baseRequest,
       modelChain,
       ENABLE_THINKING_MODE,
       reasoning_effort,
-      !!req.body.tools
+      !!req.body.tools,
+      clientGone.signal
     );
+
+    // first = wait for NIM including fallbacks (whole response if not streaming).
+    const firstMs = Date.now() - startedAt;
+    res.on('finish', () => {
+      console.log(`[TIMING] model=${usedModel} first=${firstMs}ms total=${Date.now() - startedAt}ms`);
+    });
 
     upstreamStream = response.data;
     console.log('[PROXY] Model used:', usedModel);
@@ -720,6 +763,7 @@ app.post('/v1/chat/completions', async (req, res) => {
       };
       res.on('close', stopIfClientGone);
       if (res.destroyed) stopIfClientGone();
+      upstreamStream.resume(); // paused by waitForFirstChunk
 
       req.on('close', () => {
         const clientGone = req.destroyed || !res.writable;
