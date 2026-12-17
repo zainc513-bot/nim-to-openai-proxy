@@ -44,6 +44,11 @@ const nim = axios.create({
 // Check these against your platform's own request duration limit.
 const REQUEST_TIMEOUT_MS = Number(process.env.REQUEST_TIMEOUT_MS) || 180000;
 const REASONING_REQUEST_TIMEOUT_MS = Number(process.env.REASONING_REQUEST_TIMEOUT_MS) || 480000;
+// Streaming only: how long to wait for NIM to start responding before falling
+// back (tripled when thinking is on).
+const FIRST_RESPONSE_TIMEOUT_MS = Number(process.env.FIRST_RESPONSE_TIMEOUT_MS) || 30000;
+// How long to skip a model after a timeout, network error, 404, 410 or 5xx.
+const FAILURE_COOLDOWN_MS = Number(process.env.FAILURE_COOLDOWN_MS) || 60000;
 const VALIDATION_TIMEOUT_MS = 15000;
 const MAX_BUFFER_SIZE = 1024 * 1024; // 1MB
 
@@ -288,19 +293,22 @@ async function callWithFallback(baseRequest, models, enableThinking, clientReaso
       console.log(`[DEBUG] Attempting ${model} with reasoning payload:`, JSON.stringify(reasoningPayload), `(timeout: ${timeoutMs}ms)`);
     }
 
+    const controller = new AbortController();
+    const thinking = resolveEffectiveThinking(enableThinking, clientReasoningEffort);
+    const timer = baseRequest.stream
+      ? setTimeout(() => controller.abort(), FIRST_RESPONSE_TIMEOUT_MS * (thinking ? 3 : 1))
+      : null;
+
     try {
-      const res = await nim.post(
-        '/chat/completions',
-        fullRequest,
-        {
-          headers: {
-            Authorization: `Bearer ${NIM_API_KEY}`,
-            'Content-Type': 'application/json'
-          },
-          responseType: baseRequest.stream ? 'stream' : 'json',
-          timeout: timeoutMs
-        }
-      );
+      const res = await nim.post('/chat/completions', fullRequest, {
+        headers: {
+          Authorization: `Bearer ${NIM_API_KEY}`,
+          'Content-Type': 'application/json'
+        },
+        responseType: baseRequest.stream ? 'stream' : 'json',
+        timeout: timeoutMs,
+        signal: controller.signal
+      }).finally(() => clearTimeout(timer));
       return { response: res, model };
     } catch (err) {
       lastError = err;
@@ -329,6 +337,11 @@ async function callWithFallback(baseRequest, models, enableThinking, clientReaso
       // 429: rate limited — short cooldown.
       if (status === 429) {
         setCooldown(model, RATE_LIMIT_COOLDOWN_MS);
+      }
+
+      // Hung, missing or broken: don't make the next request wait on it again.
+      if (!status || status === 404 || status === 410 || status >= 500) {
+        setCooldown(model, FAILURE_COOLDOWN_MS);
       }
     }
   }
@@ -669,6 +682,14 @@ app.post('/v1/chat/completions', async (req, res) => {
         }
         cleanup();
       });
+
+      // Stop generating if the client leaves, including while we were still
+      // waiting for NIM to respond.
+      const stopIfClientGone = () => {
+        if (!res.writableEnded) upstreamStream.destroy();
+      };
+      res.on('close', stopIfClientGone);
+      if (res.destroyed) stopIfClientGone();
 
       req.on('close', () => {
         const clientGone = req.destroyed || !res.writable;
