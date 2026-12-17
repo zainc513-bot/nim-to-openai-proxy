@@ -31,7 +31,8 @@ const MAX_TOKENS_LIMIT = 65536;
 const keepAliveAgent = new https.Agent({
   keepAlive: true,
   maxSockets: 50,
-  maxFreeSockets: 10
+  maxFreeSockets: 10,
+  noDelay: true // send small SSE frames immediately (disables Nagle)
 });
 
 const nim = axios.create({
@@ -68,43 +69,43 @@ validateConfig();
 
 // ─── Model Mapping ───────────────────────────────────────────────────────
 
-// Aliases are periodically re-checked against NIM's live catalog (see
-// validateModels() and GET /v1/models?live=true). Comments note the prior
-// backend model ID where an entry was swapped out for a dead catalog entry.
+// Checked against NVIDIA's free endpoint list on 2026-12-16. Aliases whose old
+// model was retired keep their name, so existing clients don't need changes.
+// A model can still be listed in /v1/models after it stops serving.
 const MODEL_MAPPING = {
-  'gpt-3.5-turbo': 'nvidia/nemotron-3-super-120b-a12b',
+  'gpt-3.5-turbo': 'nvidia/nemotron-3.5-lightning-30b-a3b', // was Nemotron 3 Super
   'gpt-4': 'nvidia/nemotron-3-ultra-550b-a55b',
   'gpt-3.5': 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
   'gpt-4-turbo': 'nvidia/nemotron-3.5-super-vl-120b-a12b',
-  'claude-3-opus': 'google/diffusiongemma-26b-a4b-it',
-  'claude-3-sonnet': 'openai/gpt-oss-20b',
-  'gemini-pro': 'nvidia/llama-3.1-nemotron-70b-instruct', 
-  'gemini-turbo': 'nvidia/llama3-chatqa-1.5-70b',
+  'claude-3-opus': 'nvidia/nemotron-3-ultra-550b-a55b', // was DiffusionGemma
+  'claude-3-sonnet': 'nvidia/nemotron-3.5-super-vl-120b-a12b', // was gpt-oss-20b
+  'gemini-pro': 'nvidia/nemotron-3.5-super-vl-120b-a12b', // was Llama 3.1 Nemotron 70B
+  'gemini-turbo': 'nvidia/nemotron-3.5-lightning-30b-a3b', // was ChatQA 1.5
   'gpt-3.5o': 'nvidia/nemotron-3.5-lightning-30b-a3b',
-  'gpt-4-flash': 'deepseek-ai/deepseek-v4.1-flash',
+  'gpt-4-flash': 'z-ai/glm-5.3-flash', // was DeepSeek V4.1 Flash
   'gpt-4o': 'stepfun-ai/step-5-preview',
-  'mistral': 'mistralai/mistral-large-2-instruct', 
-  'mistral-turbo': 'nv-mistralai/mistral-nemo-12b-instruct',
-  'mistral-pro': 'mistralai/mistral-7b-instruct-v0.3', 
-  'mistral-fast': 'nvidia/mistral-nemo-minitron-8b-8k-instruct', 
-  'google-light': 'google/gemma-4-31b-it',
-  'google-lightest': 'meta/muse-glimmer-30b',
+  'mistral': 'nvidia/nemotron-3-ultra-550b-a55b', // was Mistral Large 2
+  'mistral-turbo': 'nvidia/nemotron-3.5-lightning-30b-a3b', // was Mistral Nemo
+  'mistral-pro': 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', // was Mistral 7B
+  'mistral-fast': 'nvidia/nemotron-3.5-lightning-30b-a3b', // was Minitron 8B
+  'mistral-large': 'nvidia/nemotron-3-ultra-550b-a55b', // was Mistral Large 4
+  'google-light': 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', // was Gemma 4 31B
   'google-lighter': 'poolside/laguna-xs-2.1',
+  'google-lightest': 'poolside/laguna-xs-2.1', // was Muse Glimmer
   'glm-flash': 'z-ai/glm-5.3-flash',
   'm3.1': 'minimaxai/minimax-m3.1-flash',
   'kimi': 'moonshotai/kimi-k3.1-pro',
-  'mistral-large': 'mistralai/mistral-large-4-1t-a52b', // always the damn comma
 };
 
 // Used when an unrecognized alias is requested. Must point at a live model.
-const DEFAULT_MODEL = 'google/diffusiongemma-26b-a4b-it';
+const DEFAULT_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 
-// Ordered by observed reliability/speed — an early failing model delays every fallback behind it.
+// Ordered smallest/fastest first: an early failing model delays every fallback behind it.
 const FALLBACK_MODELS = [
-  'google/diffusiongemma-26b-a4b-it',
-  'google/gemma-4-31b-it',
-  'mistralai/mistral-nemotron',
-  'nvidia/nemotron-3-super-120b-a12b'
+  'nvidia/nemotron-3.5-lightning-30b-a3b',
+  'nvidia/nemotron-3.5-super-vl-120b-a12b',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  'nvidia/nemotron-3-ultra-550b-a55b'
 ];
 
 // ─── Middleware ─────────────────────────────────────────────────────────
@@ -285,6 +286,17 @@ async function callWithFallback(baseRequest, models, enableThinking, clientReaso
   const activeModels = models.filter(m => !isInCooldown(m));
   const attemptOrder = activeModels.length > 0 ? activeModels : models;
 
+  // Streaming requests ask for uncompressed SSE, since compression can buffer
+  // output into blocks.
+  const upstreamHeaders = {
+    Authorization: `Bearer ${NIM_API_KEY}`,
+    'Content-Type': 'application/json',
+    ...(baseRequest.stream && {
+      'Accept': 'text/event-stream',
+      'Accept-Encoding': 'identity'
+    })
+  };
+
   for (const model of attemptOrder) {
     const reasoningPayload = getReasoningPayload(model, enableThinking, clientReasoningEffort, hasTools);
     const fullRequest = { ...baseRequest, model, ...reasoningPayload };
@@ -301,10 +313,7 @@ async function callWithFallback(baseRequest, models, enableThinking, clientReaso
 
     try {
       const res = await nim.post('/chat/completions', fullRequest, {
-        headers: {
-          Authorization: `Bearer ${NIM_API_KEY}`,
-          'Content-Type': 'application/json'
-        },
+        headers: upstreamHeaders,
         responseType: baseRequest.stream ? 'stream' : 'json',
         timeout: timeoutMs,
         signal: controller.signal
@@ -396,7 +405,7 @@ app.get('/', (req, res) => {
 });
 
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', version: '2.6.0' });
+  res.json({ status: 'ok', version: require('./package.json').version });
 });
 
 app.get('/v1/models', async (req, res) => {
@@ -485,9 +494,16 @@ app.post('/v1/chat/completions', async (req, res) => {
     const inlineReasoning = req.headers['x-reasoning-format'] === 'inline';
 
     if (stream) {
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no'); // stop nginx-style proxies buffering
+
+      if (res.socket) {
+        res.socket.setNoDelay(true);
+        res.socket.setTimeout(0);
+      }
+      res.flushHeaders();
 
       const decoder = new StringDecoder('utf8');
       let buffer = '';
@@ -517,6 +533,20 @@ app.post('/v1/chat/completions', async (req, res) => {
             doneSent = true;
           }
           streamEndedCleanly = true;
+          return;
+        }
+
+        // Fast path: forward chunks that need no rewriting. '\u003c' is an
+        // escaped '<', which could start a <tool_call> tag.
+        if (
+          !normalizer.parser &&
+          !reasoningOpen &&
+          toolRecovery.buffer === '' &&
+          !line.includes('reasoning') &&
+          !line.includes('<') &&
+          !line.toLowerCase().includes('\\u003c')
+        ) {
+          safeWrite(res, `${line.trimEnd()}\n\n`);
           return;
         }
 
@@ -801,7 +831,26 @@ app.use((req, res) => {
 
 // ─── Startup ──────────────────────────────────────────────────────────────
 
+// Pings NIM so a pooled TLS connection stays open between requests.
+// Set KEEP_WARM_INTERVAL_MS=0 to disable.
+const KEEP_WARM_INTERVAL_MS = process.env.KEEP_WARM_INTERVAL_MS !== undefined
+  ? Number(process.env.KEEP_WARM_INTERVAL_MS)
+  : 45000;
+
+function startKeepWarm() {
+  if (!KEEP_WARM_INTERVAL_MS || KEEP_WARM_INTERVAL_MS < 0) return;
+  const timer = setInterval(() => {
+    nim.head('/models', {
+      headers: { Authorization: `Bearer ${NIM_API_KEY}` },
+      timeout: 5000,
+      validateStatus: () => true
+    }).catch(() => {});
+  }, KEEP_WARM_INTERVAL_MS);
+  timer.unref();
+}
+
 app.listen(PORT, () => {
+  startKeepWarm();
   console.log(`[PROXY] Hybrid proxy running on port ${PORT}`);
   console.log(`[PROXY] Max tokens limit: ${MAX_TOKENS_LIMIT}`);
   validateModels().catch(err => {

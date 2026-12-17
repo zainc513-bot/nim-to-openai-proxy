@@ -1,10 +1,13 @@
 ### Announcement 
 Due to personal health reasons, Jontte (original owner) will no longer be able to maintain this project. I'll try to maintain this for the time being!
 
+### Announcement 2
+I’m taking a temporary break from the proxy to focus on other projects. For people wishing to maintain this, please do PRs! I’ll check every once in a while.
+
 ### If you forked before June 7, 2026, please pull the latest version — previous versions had an auth bypass and startup DDoS vulnerability.
 
-### Reasoning officially works! Every model (that supports reasoning) works. To use reasoning, use the [optional environmental variables](#optional-environment-variables) section!
-
+### Model update (December 16, 2026)
+NVIDIA retired many models, including all four old fallbacks. Aliases keep their names but several now point to different models. See the table below.
 
 Hello, this is my first ever project on Github that I am making public. This is essentially just a translation layer between the API format that NVIDIA NIM uses to the format OpenAI uses. Jontte made this originally by building on a script from a Reddit guide. Over the time of a month he iterated on it, fixed problems, added auth, more models, and removed/replaced deprecated models.
 These are the current available models for usage, and the use cases for all of them. 
@@ -20,55 +23,59 @@ Yes, it's legal. It's just HTTP requests routed through your own proxy. You stil
 
 ### Requirements
 
-Node.js 24+, a NVAPI/Nim API key, a deployment platform (though if you follow the guide below none of those should be a problem).
+Node.js 22 (pinned in `package.json`), a NVAPI/Nim API key, a deployment platform (though if you follow the guide below none of those should be a problem).
 
 ### Model Mapping
 
-| Alias | Backend Model | Best For | Speed | Filters |
-|---|---|---|---|---|
-| `gpt-3.5-turbo` | `nvidia/nemotron-3-super-120b-a12b` | Lightweight tasks | Fast | Low |
-| `gpt-4` | `nvidia/nemotron-3-ultra-550b-a55b` | Immersive RP | Fast | Low |
-| `gpt-3.5` | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Nvidia nano fallback | Fast | Low |
-| `gpt-4-turbo` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Deep, immersive RP & coding | Slow | Medium-High |
-| `claude-3-opus` | `google/diffusiongemma-26b-a4b-it` | Alternative to Chinese models | Extremely fast | Low-Medium |
-| `claude-3-sonnet` | `openai/gpt-oss-20b` | Fast, distinct voice | Fast | Low-Medium |
-| `gemini-pro` | `nvidia/llama-3.1-nemotron-70b-instruct` | Daily driver, low latency | Fast | Low |
-| `gemini-turbo` | `nvidia/llama3-chatqa-1.5-70b` | Fast general purpose | Fast | Low-Medium |
-| `gpt-3.5o` | `nvidia/nemotron-3.5-lightning-30b-a3b` | General chat, fast lightweight tasks | Very Fast | Low-Medium |
-| `gpt-4-flash` | `deepseek-ai/deepseek-v4.1-flash` | Fast, non-edgy RP | Fast | High |
-| `gpt-4o` | `stepfun-ai/step-5-preview` | Coding | Slow | High |
-| `mistral` | `mistralai/mistral-large-2-instruct` | Best quality, unfiltered | Slow | Low |
-| `mistral-turbo` | `nv-mistralai/mistral-nemo-12b-instruct` | Fast fallback | Very Fast | Low |
-| `mistral-pro` | `mistralai/mistral-7b-instruct-v0.3` | Lightweight scenes | Very Fast | Low |
-| `mistral-fast` | `nvidia/mistral-nemo-minitron-8b-8k-instruct` | Fast, compact Mistral | Very Fast | Low |
-| `mistral-large` | `mistralai/mistral-large-4-1t-a52b` | Best quality Mistral | Slow | Low |
-| `google-light` | `google/gemma-4-31b-it` | Short scenes, fast | Fast | Low-Medium |
-| `google-lighter` | `poolside/laguna-xs-2.1` | Coding | Fast | Unknown (to me) |
-| `google-lightest` | `meta/muse-glimmer-30b` | Coding & Agentic work | Fast | Unknown (to me) |
-| `glm-flash` | `z-ai/glm-5.3-flash` | Fast Chinese model | Fast | Unknown (to me) |
-| `m3.1` | `minimaxai/minimax-m3.1-flash` | Experimental | Medium-High | Unknown (to me) |
-| `kimi` | `moonshotai/kimi-k3.1-pro` | Deep reasoning | Slow | Unknown (to me) | (it doesn’t work for now, don’t bother using this as NVIDIA hasn’t enabled API access.)
+| Alias | Backend Model | Notes | Replaces |
+|---|---|---|---|
+| `gpt-3.5-turbo` | `nvidia/nemotron-3.5-lightning-30b-a3b` | General chat, fast | Nemotron 3 Super |
+| `gpt-4` | `nvidia/nemotron-3-ultra-550b-a55b` | Largest Nemotron; immersive RP | — |
+| `gpt-3.5` | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Small multimodal model | — |
+| `gpt-4-turbo` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | RP and coding (early-access model) | — |
+| `claude-3-opus` | `nvidia/nemotron-3-ultra-550b-a55b` | Deep RP | DiffusionGemma |
+| `claude-3-sonnet` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Balanced | gpt-oss-20b |
+| `gemini-pro` | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Daily driver | Llama 3.1 Nemotron 70B |
+| `gemini-turbo` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Fast general use | ChatQA 1.5 |
+| `gpt-3.5o` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Fast, lightweight tasks | — |
+| `gpt-4-flash` | `z-ai/glm-5.3-flash` | Fast replies | DeepSeek V4.1 Flash |
+| `gpt-4o` | `stepfun-ai/step-5-preview` | Coding | — |
+| `mistral` | `nvidia/nemotron-3-ultra-550b-a55b` | No longer a Mistral model | Mistral Large 2 |
+| `mistral-turbo` | `nvidia/nemotron-3.5-lightning-30b-a3b` | No longer a Mistral model | Mistral Nemo |
+| `mistral-pro` | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | No longer a Mistral model | Mistral 7B |
+| `mistral-fast` | `nvidia/nemotron-3.5-lightning-30b-a3b` | No longer a Mistral model | Minitron 8B |
+| `mistral-large` | `nvidia/nemotron-3-ultra-550b-a55b` | No longer a Mistral model | Mistral Large 4 |
+| `google-light` | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Short scenes | Gemma 4 31B |
+| `google-lighter` | `poolside/laguna-xs-2.1` | Coding | — |
+| `google-lightest` | `poolside/laguna-xs-2.1` | Coding and agents | Muse Glimmer |
+| `glm-flash` | `z-ai/glm-5.3-flash` | Fast GLM | — |
+| `m3.1` | `minimaxai/minimax-m3.1-flash` | Experimental | — |
+| `kimi` | `moonshotai/kimi-k3.1-pro` | Deep reasoning; may not work yet (see below) | — |
+
+`kimi` has a model page and API reference on NVIDIA, but it is missing from `/v1/models` and did not work when last tried here.
+
+**Listed does not mean working.** NVIDIA's `/v1/models` (and so `/v1/models?live=true`) can list retired models and omit live ones. A retired model answers `410 Gone` or `404`. Check the model's page on [build.nvidia.com](https://build.nvidia.com) for "Free Endpoint".
 
 ### Filter Guide
 
-| If your use-case involves... | Avoid | Use instead |
-|---|---|---|
-| Dark themes, violence, mature content | `gpt-4-flash`, `gpt-4-turbo` (They have high filters due to being based in China) | `mistral`, `gemini-pro`, `claude-3-opus` |
-| Fast responses needed | `gpt-4o`, `gpt-4-turbo` | `gemini-pro`, `mistral-turbo`, `gpt-3.5o` |
-| Long context / memory | Anything under 30B | `gpt-4-turbo`, `mistral`, `gpt-4` |
-| Testing / very fast replies | — | `google-lightest`, `gpt-3.5o` |
-| Coding / Long horizon work | — | `gpt-4-turbo`, `gpt-4o` |
+Filtering has not been re-tested on the new models. Earlier experience with this proxy was that China-developed models (`gpt-4o`, `gpt-4-flash`, `glm-flash`, `m3.1`, `kimi`) filter mature content more heavily.
+
+### Reasoning
+
+Reasoning is off unless `ENABLE_THINKING_MODE=true` or the request sets `reasoning_effort`. GLM, MiniMax and Kimi always think, so "off" means `low`. Step and Laguna get no reasoning settings.
+
+`SHOW_REASONING=true` returns reasoning in the `reasoning_content` field. Send the header `x-reasoning-format: inline` to get `<thinking>` tags instead.
 
 ### Fallback Chain
 
-If your requested model fails, the proxy automatically tries:
+If your requested model fails, the proxy tries:
 1. Requested model
-2. `google/diffusiongemma-26b-a4b-it`
-3. `google/gemma-4-31b-it`
-4. `mistralai/mistral-nemotron`
-5. `nvidia/nemotron-3-super-120b-a12b`
+2. `nvidia/nemotron-3.5-lightning-30b-a3b`
+3. `nvidia/nemotron-3.5-super-vl-120b-a12b`
+4. `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`
+5. `nvidia/nemotron-3-ultra-550b-a55b`
 
-All fallbacks are non-Chinese-hosted to avoid filter interruption mid-scene. These can be changed, but i found that these four work best as fallbacks.
+All fallbacks are NVIDIA models. A model that fails is skipped for a while (see the variables below).
 
 ### Auth Guide
 I added auth middleware that wasn't present in the code I built upon. It uses an env var in your deployment. Use any secure string of 32+ characters, or generate one by hashing your NVAPI key. I recommend using an online hash tool or command to make a hash of your NVAPI key since the key is already complex as is, and a hash makes it more secure as it cannot be realistically reversed back to the NVAPI key. The first 32 characters of the hash are enough.
@@ -90,26 +97,32 @@ The client never sees your NVAPI key, which is why we don't use it as the auth, 
 
 ### Optional Environment Variables
 
-After deploying, you can set these in Railway's **Variables** tab (reasoning does not reliably work):
+Set these in Railway's **Variables** tab (or your host's equivalent). The app reads them at startup, so restart or redeploy after a change.
 
-| Variable | Value | Effect |
+| Variable | Default | Effect |
 |---|---|---|
-| `SHOW_REASONING` | `true` | Shows model reasoning in `<thinking>` tags |
-| `ENABLE_THINKING_MODE` | `true` | Sends thinking parameters to supported models |
-| `DISCORD_WEBHOOK_URL` | Webhook URL | Alerts you when models fail validation |
-| `SKIP_VALIDATION` | `true` | Disables startup model checks |
-| `DEBUG_MODE` | `true` | Allows you to debug everything going on. |
-
-Set to `false` or remove to disable. Changes apply without redeploying.
+| `SHOW_REASONING` | off | Returns model reasoning |
+| `ENABLE_THINKING_MODE` | off | Turns thinking on where supported |
+| `FIRST_RESPONSE_TIMEOUT_MS` | `30000` | Streaming: wait before falling back (tripled with thinking) |
+| `REQUEST_TIMEOUT_MS` | `180000` | Request timeout |
+| `REASONING_REQUEST_TIMEOUT_MS` | `480000` | Request timeout with thinking |
+| `FAILURE_COOLDOWN_MS` | `60000` | Skip time after a timeout, network error, 404, 410 or 5xx |
+| `RATE_LIMIT_COOLDOWN_MS` | `30000` | Skip time after a 429 |
+| `ACCESS_DENIED_COOLDOWN_MS` | `300000` | Skip time after a 403 |
+| `KEEP_WARM_INTERVAL_MS` | `45000` | Keeps the NIM connection open; `0` disables. Of little use on serverless hosts such as Vercel |
+| `NIM_API_BASE` | NVIDIA's URL | Alternative NIM endpoint |
+| `DISCORD_WEBHOOK_URL` | none | Alerts when a mapped model is missing from the catalog |
+| `SKIP_VALIDATION` | off | Disables the startup model check |
+| `DEBUG_MODE` | off | Verbose logging |
 
 ### Troubleshooting
 
 | Problem | Likely Cause | Fix |
 |---|---|---|
-| "All models failed" error | NIM API key invalid or expired | Regenerate key at build.nvidia.com |
-| Very slow responses | Using `gpt-4o`, `gpt-4-turbo`, or other Chinese-hosted models during peak hours | Switch to `gemini-pro`, `mistral-turbo`, `claude-3-opus`, or `gpt-3.5o` |
-| Filter interrupts RP | Using Chinese-hosted model for mature content | Use `mistral`, `gemini-pro`, or `claude-3-opus` |
-| 404 on `/v1/chat/completions` | Auth mismatch | Verify `CLIENT_AUTH_KEY` matches between Railway and client |
+| "All models failed", 401 or 403 from NIM | API key invalid, expired or lacking access | Regenerate the key at build.nvidia.com |
+| `410` or `404` in the logs | Model retired or not deployed | Point the alias at a model marked "Free Endpoint" |
+| Very slow responses | Large model or thinking enabled | Try `gpt-3.5o` and leave thinking off |
+| 403 from the proxy | Auth mismatch | Verify `CLIENT_AUTH_KEY` matches between host and client |
 | "Failed to fetch (unk)" / "A network error occurred" | JanitorAI cached old proxy config after changing URL or model | **Reload the page** — changes don't apply until refresh |
 
 

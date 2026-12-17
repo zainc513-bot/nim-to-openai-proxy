@@ -16,9 +16,9 @@ if (SHOW_REASONING) console.log('[CONFIG] Reasoning display: ENABLED');
 
 // Models that embed reasoning inline in `content` via delimiter tags instead
 // of a structured field.
-const CONTENT_DELIMITER_TAGS = {
-  'minimaxai/minimax-m3': ['<mm:think>', '</mm:think>']
-};
+// None of the currently mapped models needs this; add entries as
+// 'model/id': ['<open>', '</close>'] if one does.
+const CONTENT_DELIMITER_TAGS = {};
 
 // Stateful parser for extracting reasoning blocks across streamed chunks.
 class DelimiterParser {
@@ -153,15 +153,11 @@ function normalizeNonStreamChoice(choice, model) {
 // Valid reasoning_effort values per model, where NIM enforces an enum.
 // Values outside the set are dropped with a warning rather than forwarded.
 const REASONING_EFFORT_ENUMS = {
-  'openai/gpt-oss-120b': ['low', 'medium', 'high'],
-  'openai/gpt-oss-20b': ['low', 'medium', 'high'],
-  'deepseek-ai/deepseek-v4-flash-0731': ['low', 'high', 'max'],
-  'deepseek-ai/deepseek-v4-pro-0813': ['low', 'high', 'max'],
-  'nvidia/nemotron-3-super-120b-a12b': ['low'],
-  'nvidia/nemotron-3-ultra-550b-a55b': ['low'],
-  'minimaxai/minimax-m3': ['adaptive'],
-  'moonshotai/kimi-k3': ['low', 'high', 'max'],
-  'meta/muse-glimmer-30b': ['none', 'minimal', 'low', 'medium', 'high', 'max']
+  'nvidia/nemotron-3-ultra-550b-a55b': ['none', 'low', 'medium', 'high'],
+  'nvidia/nemotron-3.5-super-vl-120b-a12b': ['none', 'low', 'high'],
+  'moonshotai/kimi-k3.1-pro': ['low', 'high', 'max'],
+  'z-ai/glm-5.3-flash': ['low', 'high', 'max'],
+  'minimaxai/minimax-m3.1-flash': ['low', 'medium', 'high', 'xhigh', 'max']
 };
 
 function validReasoningEffort(model, effort) {
@@ -198,77 +194,42 @@ function getReasoningPayload(model, enableThinking, clientReasoningEffort, hasTo
     : clientReasoningEffort;
   const effort = validReasoningEffort(model, rawEffort);
 
+  // A client asking for a specific effort counts as asking for thinking.
+  const wantsThinking = effort === 'none'
+    ? false
+    : enableThinking || (!!effort && clientReasoningEffort !== 'off');
+
   switch (model) {
-    case 'nvidia/nemotron-3-super-120b-a12b': {
-      if (!enableThinking) return {};
-      const payload = { chat_template_kwargs: { enable_thinking: true } };
-      if (effort === 'low') payload.chat_template_kwargs.low_effort = true;
-      return payload;
+    // Nemotron models think by default, so "off" has to be sent explicitly.
+    case 'nvidia/nemotron-3-ultra-550b-a55b': {
+      if (!wantsThinking) return { chat_template_kwargs: { enable_thinking: false } };
+      const kwargs = { enable_thinking: true };
+      if (effort === 'low' || effort === 'medium') kwargs.medium_effort = true;
+      if (hasTools) kwargs.force_nonempty_content = true;
+      return { chat_template_kwargs: kwargs };
     }
 
-    case 'nvidia/nemotron-3-ultra-550b-a55b': {
-      if (!enableThinking) return {};
-      const payload = { chat_template_kwargs: { enable_thinking: true } };
-      if (effort === 'low') payload.chat_template_kwargs.low_effort = true;
-      if (hasTools) payload.chat_template_kwargs.force_nonempty_content = true; // unverified
-      return payload;
+    case 'nvidia/nemotron-3.5-super-vl-120b-a12b': {
+      if (!wantsThinking) return { chat_template_kwargs: { enable_thinking: false } };
+      if (effort === 'low') return { reasoning_effort: 'low' };
+      return { chat_template_kwargs: { enable_thinking: true } };
     }
+
+    case 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning':
+      return { chat_template_kwargs: { enable_thinking: wantsThinking } };
 
     case 'nvidia/nemotron-3.5-lightning-30b-a3b': {
-      if (!enableThinking) return { reasoning_budget: 0 };
+      if (!wantsThinking) return { reasoning_budget: 0 };
       return { reasoning_budget: NEMOTRON_LIGHTNING_BUDGET_MAP[effort] ?? 16384 };
     }
 
-    case 'deepseek-ai/deepseek-v4-flash-0731':
-    case 'deepseek-ai/deepseek-v4-pro-0813': {
-      if (!enableThinking) {
-        return { chat_template_kwargs: { thinking: false } };
-      }
-      return {
-        chat_template_kwargs: {
-          thinking: true,
-          reasoning_effort: effort || 'high'
-        }
-      };
-    }
+    // These always think; the lowest effort is the fastest they go.
+    case 'moonshotai/kimi-k3.1-pro':
+    case 'z-ai/glm-5.3-flash':
+    case 'minimaxai/minimax-m3.1-flash':
+      return { reasoning_effort: effort || (enableThinking ? 'high' : 'low') };
 
-    case 'openai/gpt-oss-120b':
-    case 'openai/gpt-oss-20b': {
-      if (effort) return { reasoning_effort: effort };
-      if (enableThinking) return { reasoning_effort: 'high' };
-      return {};
-    }
-
-    case 'google/gemma-4-31b-it': {
-      if (!enableThinking) return {};
-      return {
-        chat_template_kwargs: { enable_thinking: true },
-        include_reasoning: SHOW_REASONING
-      };
-    }
-
-    case 'meta/muse-glimmer-30b': {
-      if (effort) return { reasoning_effort: effort };
-      return { reasoning_effort: enableThinking ? 'high' : 'none' };
-    }
-
-    // poolside/laguna-xs-2.1: no documented reasoning param on NIM's hosted
-    // endpoint (model, messages, temperature, top_p, max_tokens, stream
-    // only). Falls through to default.
-
-    case 'minimaxai/minimax-m3': {
-      const thinkingMode = effort === 'adaptive'
-        ? 'adaptive'
-        : (enableThinking ? 'enabled' : 'disabled');
-      return { chat_template_kwargs: { thinking_mode: thinkingMode } };
-    }
-
-    case 'moonshotai/kimi-k3': {
-      // No off-switch — omitting the field falls back to Kimi's own 'max'.
-      if (effort) return { reasoning_effort: effort };
-      return { reasoning_effort: enableThinking ? 'high' : 'low' };
-    }
-
+    // stepfun-ai/step-5-preview and poolside/laguna-xs-2.1: no confirmed parameter, so nothing is sent.
     default:
       return {};
   }
